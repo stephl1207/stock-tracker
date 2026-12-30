@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stock Signals</title>
+<link rel="icon" href="static/icon.svg">
+<link rel="apple-touch-icon" href="static/icon-180.png">
+<link rel="manifest" href="static/manifest.webmanifest">
+<meta name="theme-color" content="#1f5fbf">
+<link rel="stylesheet" href="static/style.css">
+<script src="static/app.js" defer></script>
+</head>
+<body>
+<header>
+  <h1>Stock Signals</h1>
+  <span id="asof" class="muted"></span>
+  <button id="refresh">Update prices</button>
+</header>
+<div id="demo" class="banner warn" hidden>Demo mode: all prices are made up. Do not trade on anything shown here.</div>
+<div id="status" class="banner" role="status" hidden></div>
+<nav role="tablist" aria-label="Sections">
+  <button role="tab" data-tab="signals" aria-selected="true">Signals</button>
+  <button role="tab" data-tab="backtest" aria-selected="false">Track record</button>
+  <button role="tab" data-tab="paper" aria-selected="false">Portfolio</button>
+  <button role="tab" data-tab="settings" aria-selected="false">Settings</button>
+</nav>
+<main id="main"><p class="muted">Loading…</p></main>
+<dialog id="detail"></dialog>
+<footer class="muted">Experimental tool, not financial advice. No forecast is guaranteed and you can lose money.</footer>
+</body>
+</html>
