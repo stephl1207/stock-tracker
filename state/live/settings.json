@@ -1,1 +1,1 @@
-{"capital": 100.0, "risk_per_trade": 0.01, "max_drawdown": 0.2, "max_positions": 5, "max_position_pct": 0.25, "min_order": 1.0, "min_edge": 0.002, "atr_stop": 3.0, "max_hold": 20, "commission": 0.0, "slippage": 0.0005, "fx_fee": 0.0015, "stamp_duty": 0.005}
+{"capital": 100.0, "max_drawdown": 0.2, "trade_cost": 0.001, "fx_fee": 0.0015, "commission": 0.0}
