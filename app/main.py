@@ -5,7 +5,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from .engine import Settings
+from .rotation import Settings
 from .service import Service
 
 STATIC = Path(__file__).parent.parent / "static"
@@ -54,7 +54,7 @@ def create_app(service: Service) -> FastAPI:
         try:
             return service.stock(ticker)
         except KeyError:
-            raise HTTPException(404, "Unknown stock")
+            raise HTTPException(404, "Unknown fund")
 
     @app.get("/")
     def index():

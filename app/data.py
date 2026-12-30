@@ -1,5 +1,6 @@
-"""Free market data: Yahoo Finance, with Stooq and Frankfurter (ECB) fallbacks, and RSS news."""
+"""Free market data: Yahoo Finance prices, Stooq cross-checks, Frankfurter (ECB) rates and Google News."""
 import logging
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
@@ -13,13 +14,20 @@ import numpy as np
 import pandas as pd
 from defusedxml import ElementTree
 
-from .universe import UNIVERSE, Stock
+from .universe import UNIVERSE, Fund
 
 log = logging.getLogger(__name__)
 OHLC = ["open", "high", "low", "close"]
 HEADERS = {"User-Agent": "Mozilla/5.0 (personal stock-signals app)"}
 YEARS = 10
 MAX_STALE_DAYS = 7
+GOOD = set("""beat beats beating raises raised raise upgrade upgrades upgraded surge surges surging soar soars jump jumps
+rally rallies gain gains rise rises rising higher strong stronger record growth profit profits approval approves approved
+wins win outperform outperforms bullish positive boost boosts buy exceeds tops topped expands accelerates rebound""".split())
+BAD = set("""miss misses missed cuts cut lowers lowered lower downgrade downgrades downgraded plunge plunges plunging fall
+falls falling drop drops tumble tumbles slump slumps decline declines weak weaker loss losses lawsuit probe investigation
+recall recalls bankruptcy fraud underperform bearish negative sell warns warning layoffs delays delayed halts sinks slides
+fears concerns default""".split())
 
 
 class DataError(Exception):
@@ -74,13 +82,11 @@ def parse_stooq(text: str) -> pd.DataFrame:
     return df[OHLC]
 
 
-def stooq(stock: Stock) -> pd.DataFrame:
-    symbol = stock.ticker.lower().removesuffix(".l") + (".uk" if stock.market == "UK" else ".us")
-    r = httpx.get("https://stooq.com/q/d/l/", params={"s": symbol, "i": "d"},
+def stooq(ticker: str) -> pd.DataFrame:
+    r = httpx.get("https://stooq.com/q/d/l/", params={"s": ticker.lower().removesuffix(".l") + ".uk", "i": "d"},
                   headers=HEADERS, timeout=20, follow_redirects=True)
     r.raise_for_status()
-    df = parse_stooq(r.text)
-    return df[df.index >= pd.Timestamp.now() - pd.DateOffset(years=YEARS)]
+    return parse_stooq(r.text)
 
 
 def _cached(path: Path, cutoff: date) -> pd.DataFrame | None:
@@ -93,30 +99,31 @@ def _cached(path: Path, cutoff: date) -> pd.DataFrame | None:
     return None
 
 
-def load_stock(stock: Stock, cutoff: date, cache: Path) -> pd.DataFrame:
-    """OHLC in quoted currency, with columns `currency` and `source`."""
-    path = cache / f"{stock.ticker}.csv"
-    hit = _cached(path, cutoff)
-    if hit is not None:
-        return hit
-    source = "Yahoo"
-    try:
-        df, currency = yahoo(stock.ticker)
-        if currency not in ("USD", "GBP", "GBp"):
-            raise DataError(f"unsupported currency {currency!r}")
-    except Exception as e:
-        log.warning("Yahoo failed for %s: %s", stock.ticker, e)
-        # Stooq omits the currency, so an ETF quoted in pounds is indistinguishable from pence.
-        if stock.kind == "etf":
-            raise DataError(f"Yahoo failed ({e})") from e
-        df, source = stooq(stock), "Stooq"
-        currency = "USD" if stock.market == "US" else "GBp"
+def _prices(ticker: str, cutoff: date) -> pd.DataFrame:
+    df, currency = yahoo(ticker)
+    if currency not in ("USD", "GBP", "GBp"):
+        raise DataError(f"unsupported currency {currency!r}")
     df = clean(df, cutoff)
     if len(df) < 300:
         raise DataError("less than 300 days of history")
     if (cutoff - df.index[-1].date()).days > MAX_STALE_DAYS:
         raise DataError(f"stale: last price {df.index[-1].date()}")
-    df = df.assign(currency=currency, source=source)
+    return df.assign(currency=currency, source=f"Yahoo {ticker}")
+
+
+def load_fund(fund: Fund, cutoff: date, cache: Path) -> pd.DataFrame:
+    """OHLC in quoted currency, with columns `currency` and `source`."""
+    path = cache / f"{fund.ticker}.csv"
+    hit = _cached(path, cutoff)
+    if hit is not None:
+        return hit
+    try:
+        df = _prices(fund.ticker, cutoff)
+    except Exception as e:
+        log.warning("Yahoo failed for %s: %s", fund.ticker, e)
+        if not fund.backup:
+            raise
+        df = _prices(fund.backup, cutoff)
     df.index.name = "date"
     df.to_csv(path)
     return df
@@ -151,11 +158,11 @@ def load_all(cutoff: date, cache: Path, progress=lambda done, total: None):
     fx = load_fx(cutoff, cache)
     prices, errors = {}, {}
 
-    def one(stock):
+    def one(fund):
         try:
-            return stock.ticker, load_stock(stock, cutoff, cache), None
+            return fund.ticker, load_fund(fund, cutoff, cache), None
         except Exception as e:
-            return stock.ticker, None, str(e)
+            return fund.ticker, None, str(e)
 
     with ThreadPoolExecutor(4) as pool:
         for i, (ticker, df, err) in enumerate(pool.map(one, UNIVERSE.values()), 1):
@@ -167,13 +174,11 @@ def load_all(cutoff: date, cache: Path, progress=lambda done, total: None):
     return prices, fx, errors
 
 
-def cross_check(stock: Stock, df: pd.DataFrame) -> str:
+def cross_check(df: pd.DataFrame) -> str:
     """Compare the latest close with a second source: 'ok', 'conflict' or 'unavailable'."""
-    if df["source"].iloc[-1] != "Yahoo":
-        return "unavailable"
     try:
-        other = stooq(stock)["close"]
-        mine, theirs = df["close"].iloc[-1], other.loc[df.index[-1]]
+        theirs = stooq(df["source"].iloc[-1].split()[-1])["close"].loc[df.index[-1]]
+        mine = df["close"].iloc[-1]
     except Exception:
         return "unavailable"
     if df["currency"].iloc[-1] == "GBP" and theirs / mine > 50:
@@ -197,13 +202,26 @@ def parse_rss(content: bytes, limit: int = 8) -> list[dict]:
     return sorted(items, key=lambda i: i["date"], reverse=True)[:limit]
 
 
-def news(stock: Stock) -> list[dict]:
-    """Google News aggregates headlines from many publishers. Context only, not a model input."""
+def news(fund: Fund) -> list[dict]:
+    """Up to 100 recent headlines from many publishers, through Google News."""
     r = httpx.get("https://news.google.com/rss/search",
-                  params={"q": f'"{stock.name}" shares when:14d', "hl": "en-GB", "gl": "GB", "ceid": "GB:en"},
-                  headers=HEADERS, timeout=10, follow_redirects=True)
+                  params={"q": f"({fund.news}) when:30d", "hl": "en-US", "gl": "US", "ceid": "US:en"},
+                  headers=HEADERS, timeout=20, follow_redirects=True)
     r.raise_for_status()
-    return parse_rss(r.content)
+    return parse_rss(r.content, 100)
+
+
+def tone(title: str) -> int:
+    """1 for a good-news headline, -1 for bad, 0 for neither. Same word list as research/news_study.py."""
+    words = set(re.findall(r"[a-z]+", title.lower()))
+    return int(np.sign(len(words & GOOD) - len(words & BAD)))
+
+
+def score_news(items: list[dict], cutoff: date) -> dict:
+    """Average tone, pulled towards zero when there are few headlines."""
+    # Later headlines could already reflect the next open, where orders fill.
+    known = [tone(i["title"]) for i in items if i["date"] and i["date"][:10] <= cutoff.isoformat()]
+    return {"score": round(sum(known) / (len(known) + 20), 4), "count": len(known)}
 
 
 def demo_data(cutoff: date):
@@ -218,13 +236,13 @@ def demo_data(cutoff: date):
     fx = pd.Series(1.3 * np.exp(np.cumsum(0.003 * noise(2))), idx)
     prices = {}
     for i, s in enumerate(UNIVERSE.values()):
-        vol = 0.003 if s.kind == "etf" else 0.012
+        vol = 0.006
         close = 100 * np.exp(np.cumsum(market + vol * noise(100 + i)))
         open_ = np.r_[close[0], close[:-1]] * np.exp(0.003 * noise(300 + i))
         spread = 0.006 * np.abs(noise(500 + i))
         prices[s.ticker] = pd.DataFrame({
             "open": open_, "high": np.maximum(open_, close) * (1 + spread),
             "low": np.minimum(open_, close) * (1 - spread), "close": close,
-            "currency": "USD" if s.market == "US" else "GBp", "source": "SYNTHETIC",
+            "currency": "GBp", "source": "SYNTHETIC",
         }, index=idx)
     return prices, fx, {}

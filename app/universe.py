@@ -1,41 +1,31 @@
-"""Tradable universe. Edit these lists to change what the app analyses."""
+"""What the app can buy: one London-listed fund for each US stock market sector.
+
+`backup` tracks the same sector from another provider and is used if the first has no prices.
+"""
 from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
-class Stock:
+class Fund:
     ticker: str
     name: str
-    market: str  # "US" or "UK"
-    kind: str = "share"  # "share" or "etf"; UK ETFs are exempt from stamp duty
+    backup: str | None
+    news: str  # Google News search
 
 
-_US = {
-    "AAPL": "Apple", "MSFT": "Microsoft", "NVDA": "NVIDIA", "AMZN": "Amazon",
-    "GOOGL": "Alphabet", "META": "Meta Platforms", "AVGO": "Broadcom", "TSLA": "Tesla",
-    "JPM": "JPMorgan Chase", "V": "Visa", "UNH": "UnitedHealth", "XOM": "Exxon Mobil",
-    "JNJ": "Johnson & Johnson", "PG": "Procter & Gamble", "HD": "Home Depot",
-    "COST": "Costco", "KO": "Coca-Cola", "PEP": "PepsiCo", "WMT": "Walmart",
-    "DIS": "Walt Disney", "INTC": "Intel", "CSCO": "Cisco", "PFE": "Pfizer",
-    "BA": "Boeing", "CAT": "Caterpillar",
-}
-_UK = {
-    "AZN.L": "AstraZeneca", "SHEL.L": "Shell", "HSBA.L": "HSBC", "ULVR.L": "Unilever",
-    "BP.L": "BP", "GSK.L": "GSK", "RIO.L": "Rio Tinto", "DGE.L": "Diageo",
-    "BATS.L": "British American Tobacco", "REL.L": "RELX", "LLOY.L": "Lloyds Banking Group",
-    "BARC.L": "Barclays", "TSCO.L": "Tesco", "VOD.L": "Vodafone", "RR.L": "Rolls-Royce",
-    "BA.L": "BAE Systems", "NG.L": "National Grid",
-}
-# London-listed UCITS ETFs: UK retail brokers generally cannot sell US-domiciled ETFs like SPY.
-_ETF = {
-    "VUSA.L": "Vanguard S&P 500 ETF", "ISF.L": "iShares FTSE 100 ETF",
-    "EQQQ.L": "Invesco Nasdaq-100 ETF", "VWRL.L": "Vanguard All-World ETF",
-    "VMID.L": "Vanguard FTSE 250 ETF",
-}
-INDEX_BENCHMARK = "VWRL.L"
-
-UNIVERSE = {
-    **{t: Stock(t, n, "US") for t, n in _US.items()},
-    **{t: Stock(t, n, "UK") for t, n in _UK.items()},
-    **{t: Stock(t, n, "UK", "etf") for t, n in _ETF.items()},
-}
+_FUNDS = [
+    Fund("IITU.L", "US Technology", "SXLK.L", '"tech stocks"'),
+    Fund("IUCM.L", "US Communication", "SXLC.L", '"communication services stocks" OR "media stocks" OR "telecom stocks"'),
+    Fund("ICDU.L", "US Consumer Discretionary", "SXLY.L", '"consumer discretionary stocks" OR "retail stocks"'),
+    Fund("ICSU.L", "US Consumer Staples", "SXLP.L", '"consumer staples stocks" OR "food stocks"'),
+    Fund("IESU.L", "US Energy", "SXLE.L", '"energy stocks" OR "oil stocks"'),
+    Fund("UIFS.L", "US Financials", "SXLF.L", '"bank stocks" OR "financial stocks"'),
+    Fund("IHCU.L", "US Health Care", "SXLV.L", '"healthcare stocks" OR "pharma stocks"'),
+    Fund("IISU.L", "US Industrials", "SXLI.L", '"industrial stocks" OR "defense stocks"'),
+    Fund("IMSU.L", "US Materials", "SXLB.L", '"materials stocks" OR "mining stocks" OR "chemical stocks"'),
+    Fund("IUSU.L", "US Utilities", "SXLU.L", '"utility stocks" OR "utilities stocks"'),
+]
+INDEX = Fund("VUSA.L", "Vanguard S&P 500 (whole US market)", None, '"S&P 500"')
+FUNDS = {f.ticker: f for f in _FUNDS}
+UNIVERSE = {**FUNDS, INDEX.ticker: INDEX}
+MIN_FUNDS = 8

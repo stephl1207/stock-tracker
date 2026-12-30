@@ -16,7 +16,7 @@ CSP = ("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'self
 
 
 def build(service: Service, out: Path, action: str = "none", repo_url: str | None = None) -> None:
-    """Update prices and the paper account, then write the site. Raises if prices cannot be loaded."""
+    """Update prices and the paper portfolios, then write the site. Raises if prices cannot be loaded."""
     if action == "reset":
         service.reset_paper()
     elif action == "resume":
@@ -49,7 +49,7 @@ def build(service: Service, out: Path, action: str = "none", repo_url: str | Non
 def main():
     parser = argparse.ArgumentParser(prog="python -m app.publish", description=__doc__)
     parser.add_argument("--out", type=Path, default=Path("site"))
-    parser.add_argument("--state", type=Path, default=Path("state"), help="where settings and the paper account are kept")
+    parser.add_argument("--state", type=Path, default=Path("state"), help="where settings, news scores and paper portfolios are kept")
     parser.add_argument("--action", choices=["none", "reset", "resume"], default="none")
     parser.add_argument("--demo", action="store_true")
     args = parser.parse_args()
@@ -58,9 +58,10 @@ def main():
     service = Service(args.state, demo=args.demo)
     build(service, args.out, args.action, f"https://github.com/{repo}" if repo else None)
     _, prices, _, errors = service.loaded
-    print(f"Built {args.out}: {len(prices)} stocks loaded, {len(errors)} failed")
+    print(f"Built {args.out}: {len(prices)} funds loaded, {len(errors)} failed")
     for ticker, error in errors.items():
         print(f"  {ticker}: {error}")
+    print("Sources:", ", ".join(sorted(p["source"].iloc[-1] for p in prices.values())))
 
 
 if __name__ == "__main__":

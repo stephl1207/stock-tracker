@@ -4,6 +4,7 @@ const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(
 const pct = (v, d = 1) => v == null ? "–" : `${v > 0 ? "+" : ""}${(v * 100).toFixed(d)}%`;
 const share = (v) => v == null ? "–" : `${(v * 100).toFixed(0)}%`;
 const gbp = (v) => v == null ? "–" : new Intl.NumberFormat("en-GB", { style: "currency", currency: "GBP" }).format(v);
+const pounds = (v) => `£${Math.round(v).toLocaleString("en-GB")}`;
 const quote = (q) => !q ? "–" : q.currency === "GBp" ? `${q.value.toFixed(1)}p` : `${q.currency === "USD" ? "$" : "£"}${q.value.toFixed(2)}`;
 const COLORS = ["var(--accent)", "var(--watch)", "var(--buy)"];
 const STATIC = "static" in document.documentElement.dataset; // published read-only copy
@@ -45,54 +46,68 @@ const figures = (rows) => `<dl class="figures">${rows.map(([k, v]) => `<div><dt>
 const table = (heads, rows) => `<div class="scroll"><table><thead><tr>${heads.map((h) => `<th${h[0] === "#" ? ' class="num"' : ""}>${h.replace("#", "")}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
 const stockLink = (t, name) => `<button class="link" data-stock="${esc(t)}">${esc(name)}</button><div class="muted">${esc(t)}</div>`;
 
+const name = (t) => state.names[t] || t;
+const tone = (n) => !n || !n.count ? "–" : n.score > 0.03 ? "Good" : n.score < -0.03 ? "Bad" : "Mixed";
+const failed = () => Object.entries(state.errors).map(([t, e]) => `<li>${esc(name(t))} (${esc(t)}): ${esc(e)}</li>`).join("");
+const caution = () => `<div class="banner warn">Not proven. In past tests it finished only slightly ahead of the US market each year, which could be luck. It holds one sector at a time and has halved in value before.</div>`;
+
+function orders(o) {
+  const list = [o.sell && `<b class="SELL">SELL</b> ${esc(name(o.sell))} (${esc(o.sell)})`, o.buy && `<b class="BUY">BUY</b> ${esc(name(o.buy))} (${esc(o.buy)})`,
+    o.hold && `<b class="HOLD">HOLD</b> ${esc(name(o.hold))} (${esc(o.hold)})`].filter(Boolean);
+  return list.length ? list.join(", then ") : "Stay in cash";
+}
+
 function row(s) {
   const flags = [s.check === "conflict" ? "Price sources disagree. Check before trading." : "",
     s.price_date !== state.as_of ? `Last price ${s.price_date}` : ""].filter(Boolean).map((f) => `<div class="WATCH">${esc(f)}</div>`).join("");
-  return `<tr><td class="action ${s.action}">${s.action}</td><td>${stockLink(s.ticker, s.name)}</td><td class="num">${quote(s.price)}</td>
-    <td class="num">${pct(s.forecast)}</td><td class="num">${(s.cost * 100).toFixed(2)}%</td><td class="num">${s.past ? share(s.past.hit) : "–"}</td>
-    <td class="num">${s.amount ? gbp(s.amount) : "–"}</td><td class="num">${quote(s.stop)}</td><td>${esc(s.reason)}${flags}</td></tr>`;
+  return `<tr><td class="action ${s.action}">${s.action}</td><td>${stockLink(s.ticker, s.name)}${flags}</td><td class="num">${pct(s.momentum)}</td>
+    <td>${tone(s.news)}${s.news && s.news.count ? ` <span class="muted">(${s.news.count} headlines)</span>` : ""}</td><td class="num">${quote(s.price)}</td></tr>`;
 }
 
-const HEADS = ["Action", "Stock", "#Last close", "#10-day forecast", "#Round-trip cost", "#Past hit rate", "#Amount", "#Stop price", "Why"];
+const statRows = (stats) => Object.entries(stats).map(([n, s]) => `<tr><td>${esc(n)}</td><td class="num">${gbp(s.final)}</td><td class="num">${pct(s.annual)}</td><td class="num">${pct(s.drawdown)}</td></tr>`);
+const STATS = ["", "#Final value", "#Per year", "#Worst fall"];
 
 const views = {
   signals() {
-    const act = state.signals.filter((s) => s.action === "BUY" || s.action === "SELL"), rest = state.signals.filter((s) => !act.includes(s));
-    const failed = Object.entries(state.errors);
-    return `<div class="banner ${state.verdict.edge ? "" : "warn"}">${esc(state.verdict.text)}</div>
-      <h2>To do at the next market open</h2>
-      ${act.length ? table(HEADS, act.map(row)) : "<p>Nothing to buy or sell. Staying in cash is a valid position.</p>"}
-      <p class="muted">Sell if the price falls to the stop, the forecast turns negative, or after ${state.settings.max_hold} trading days. The stop rises as the price rises. Amounts follow the paper portfolio.
-      Past hit rate is how often similarly strong forecasts were followed by a gain.</p>
-      <details ${WIDE.matches ? "open" : ""}><summary><h2>Everything else (${rest.length})</h2></summary>${table(HEADS, rest.map(row))}</details>
-      ${failed.length ? `<details><summary>${failed.length} stocks could not be loaded</summary><ul>${failed.map(([t, e]) => `<li>${esc(t)}: ${esc(e)}</li>`).join("")}</ul></details>` : ""}`;
+    const p = state.paper, bad = failed();
+    return `${caution()}
+      <h2>At the next market open</h2>
+      <p class="order">${orders(p.momentum.orders)}</p>
+      <p class="muted">Main signal: hold the sector fund that rose most over the past 12 months. It is decided once, at the first close of each month, and then kept until the next month.</p>
+      <h2>If news is included</h2>
+      <p class="order">${orders(p.news.orders)}</p>
+      <p class="muted">Experimental: of the three strongest sectors, hold the one with the best headlines. The Portfolio tab shows which approach is winning.</p>
+      <h2>All sectors</h2>${table(["Action", "Fund", "#Past 12 months", "News mood", "#Last close"], state.signals.map(row))}
+      ${bad ? `<details open><summary>Some funds could not be loaded, so the ranking is incomplete</summary><ul>${bad}</ul></details>` : ""}`;
   },
   backtest() {
-    const b = state.backtest, k = state.skill;
-    if (!b) return "<p>There is not enough price history to run a historical test.</p>";
-    const rows = Object.entries(b.stats).map(([n, s]) => `<tr><td>${esc(n)}</td><td class="num">${gbp(s.final)}</td><td class="num">${pct(s.total)}</td><td class="num">${pct(s.annual)}</td><td class="num">${pct(s.drawdown)}</td><td class="num">${s.sharpe.toFixed(2)}</td></tr>`);
-    const buckets = k.buckets.map((q, i) => `<tr><td>${["Weakest 20%", "Weak", "Middle", "Strong", "Strongest 20%"][i]}</td><td class="num">${pct(q.avg, 2)}</td><td class="num">${share(q.hit)}</td></tr>`);
-    return `<div class="banner ${state.verdict.edge ? "" : "warn"}">${esc(state.verdict.text)}</div>
-      <h2>If you had started with ${gbp(state.settings.capital)}</h2>${chart(b.dates, b.curves, gbp, "Portfolio value over time compared with buy and hold")}
-      <h2>Results after costs</h2>${table(["", "#Final value", "#Total return", "#Per year", "#Worst fall", "#Sharpe ratio"], rows)}
-      ${figures([["Completed trades", b.trades], ["Profitable trades", share(b.win_rate)], ["Costs paid", gbp(b.costs)]])}
-      ${b.halted_on ? `<p class="banner warn">The drawdown limit stopped all buying on ${esc(b.halted_on)}, so the strategy sold up and stayed in cash from then on.</p>` : ""}
-      <h2>Do stronger forecasts lead to better returns?</h2>
-      ${buckets.length ? table(["Forecast strength", "#Average 10-day return", "#Rose"], buckets) : "<p>Not enough data.</p>"}
-      <p class="muted">A useful model shows returns rising down this table. Rank correlation: ${k.ic == null ? "–" : k.ic.toFixed(3)} (t-statistic ${k.t_stat == null ? "–" : k.t_stat.toFixed(1)}; above 2 suggests more than luck).</p>
-      <p class="muted">Each forecast used only earlier data. Results are still flattering, because the stock list contains companies that are large today. The world index ETF is the fairer comparison.</p>`;
+    const b = state.backtest, y = state.study, n = y.news, year = (d) => d.slice(0, 4);
+    return `${caution()}
+      <h2>£100 from 1990 to 2021</h2>${chart(y.dates, y.curves, pounds, "Long-run value of the strategy compared with the US market")}
+      ${table(STATS, statRows(y.stats))}
+      <p class="muted">The rule was picked from 19 using ${year(y.design[0])}–${year(y.design[1])} only, then run once on these years. It uses real returns of all listed US companies, including ones that later failed. Costs are included, tax and currency changes are not. </p>
+      <p><b>The lead is too small to trust.</b> When the results were reshuffled at random, about ${share(y.luck)} of the time there was no lead at all.</p>
+      <p class="muted">The first run included a cars and durables group and reached ${pounds(y.with_durables)}. Much of that came from 2020–21, when the group was probably mostly Tesla. No London fund matches it, so it was removed here after seeing that result.</p>
+      <p>From ${esc(y.recent.from)} to ${esc(y.recent.to)}, £100 became about ${gbp(y.recent.strategy)}, against ${gbp(y.recent.market)} for the market. This check uses approximate sector data.</p>
+      <h2>The funds you can buy</h2>
+      ${b ? `${chart(b.dates, b.curves, gbp, "Value of the strategy using UK-listed funds")}${table(STATS, statRows(b.stats))}
+      ${figures([["Completed trades", b.trades], ["Costs paid", gbp(b.costs)]])}
+      ${b.limit_hit ? `<p class="banner warn">It first fell past your ${share(state.settings.max_drawdown)} limit on ${esc(b.limit_hit)}. This test carries on regardless, but the pretend portfolios would have stopped buying.</p>` : ""}` : "<p>There is not enough price history yet.</p>"}
+      <h2>Does news help?</h2>
+      ${table(["Test on real past news", "#Without news", "#Best news rule", "#Rules tried"], [["Newspaper mood", n.A], ["Company headlines", n.B]].map(([l, r]) => `<tr><td>${l}, ${year(r.period[0])}–${year(r.period[1])}</td><td class="num">${gbp(r.without)}</td><td class="num">${gbp(r.best)}</td><td class="num">${r.tried}</td></tr>`))}
+      <p class="muted">What £100 became.</p>
+      ${n.B.exam ? `<p>The best headline rule looked better at first, then lost on years it had not seen (${year(n.B.exam.period[0])}–${year(n.B.exam.period[1])}): ${gbp(n.B.exam.best)} against ${gbp(n.B.exam.without)} without news. So news does not change the main signal. The Portfolio tab keeps testing it live.</p>` : ""}`;
   },
   paper() {
-    const p = state.paper, value = p.equity.at(-1)[1];
-    const pos = p.positions.map((x) => `<tr><td>${stockLink(x.ticker, x.name)}</td><td>${esc(x.since)}</td><td class="num">${gbp(x.spent)}</td><td class="num">${gbp(x.value)}</td><td class="num">${pct(x.value / x.spent - 1)}</td><td class="num">${quote(x.stop)}</td><td class="num">${x.days}</td></tr>`);
-    const trades = p.trades.map((t) => `<tr><td>${esc(t.ticker)}</td><td>${esc(t.bought)}</td><td>${esc(t.sold)}</td><td class="num">${gbp(t.spent)}</td><td class="num">${gbp(t.received)}</td><td class="num">${pct(t.return)}</td><td>${esc(t.reason)}</td></tr>`);
-    return `<p class="muted">Pretend money that follows every signal automatically from ${esc(p.equity[0][0])}. This is the honest test of the model: let it run for several months before risking real money.</p>
-      ${p.halted ? `<div class="banner warn">Buying paused on ${esc(p.halted_on)} because the portfolio reached its drawdown limit. ${STATIC ? remote("resume", "resume buying") : '<button data-do="resume">Resume buying</button>'}</div>` : ""}
-      ${figures([["Value", gbp(value)], ["Return", pct(value / p.capital - 1)], ["Cash", gbp(p.cash)], ["Costs paid", gbp(p.costs)]])}
-      ${p.equity.length > 1 ? chart(p.equity.map((e) => e[0]), { "Paper portfolio": p.equity.map((e) => e[1]) }, gbp, "Paper portfolio value over time") : ""}
-      <h2>Open positions</h2>${pos.length ? table(["Stock", "Bought", "#Paid", "#Value", "#Return", "#Stop price", "#Days held"], pos) : "<p>None yet. Orders fill at the next market open and appear once that day's prices are published.</p>"}
-      <h2>Completed trades</h2>${trades.length ? table(["Stock", "Bought", "Sold", "#Paid", "#Received", "#Return", "Why sold"], trades) : "<p>None yet.</p>"}
-      <h2>Start again</h2><p>${STATIC ? remote("reset", "start again") : `<button data-do="reset">Reset paper portfolio to ${gbp(state.settings.capital)}</button>`}</p>`;
+    const { momentum: a, news: b } = state.paper, end = (p) => p.equity.at(-1)[1];
+    const part = (title, p) => `<h2>${title}</h2>
+      ${p.halted ? `<div class="banner warn">Buying paused on ${esc(p.halted_on)} because the portfolio fell to its limit. ${STATIC ? remote("resume", "resume buying") : '<button data-do="resume">Resume buying</button>'}</div>` : ""}
+      ${figures([["Value", gbp(end(p))], ["Return", pct(end(p) / p.capital - 1)], ["Holding", p.position ? esc(name(p.position.ticker)) : "Cash"], ["Next open", orders(p.orders)]])}
+      ${p.trades.length ? `<details><summary>${p.trades.length} completed trades</summary>${table(["Fund", "Bought", "Sold", "#Paid", "#Received", "#Return"], p.trades.map((t) => `<tr><td>${esc(name(t.ticker))}</td><td>${esc(t.bought)}</td><td>${esc(t.sold)}</td><td class="num">${gbp(t.spent)}</td><td class="num">${gbp(t.received)}</td><td class="num">${pct(t.return)}</td></tr>`))}</details>` : ""}`;
+    return `<p class="muted">Two pretend portfolios running from ${esc(a.equity[0][0])}, one ignoring news and one using it. Trades happen monthly, so give this at least a year before trusting either.</p>
+      ${a.equity.length > 1 ? chart(a.equity.map((e) => e[0]), { "Momentum only": a.equity.map((e) => e[1]), "With news": b.equity.map((e) => e[1]) }, gbp, "Value of both pretend portfolios") : ""}
+      ${part("Momentum only", a)}${part("With news", b)}
+      <h2>Start again</h2><p>${STATIC ? remote("reset", "start again") : `<button data-do="reset">Reset both to ${gbp(state.settings.capital)}</button>`}</p>`;
   },
   settings() {
     if (STATIC) return `${table(["Setting", "#Value"], FIELDS.map(([k, label, , scale]) => `<tr><td>${label}</td><td class="num">${+(state.settings[k] * scale).toFixed(4)}</td></tr>`))}
@@ -100,25 +115,16 @@ const views = {
     return `<form id="form">${FIELDS.map(([k, label, help, scale, step]) => `<label>${label}<small>${help}</small>
       <input name="${k}" type="number" required step="${step}" value="${+(state.settings[k] * scale).toFixed(4)}"></label>`).join("")}
       <div class="actions"><button class="primary">Save settings</button> <span id="saved" role="status" class="muted"></span></div></form>
-      <p class="muted">Saving reruns the historical test. The paper portfolio keeps its history and uses new settings from the next trading day. A new starting amount applies when you reset it.
-      Adjusting settings until the historical result looks good usually makes future results worse.</p>`;
+      <p class="muted">Saving reruns the historical test. The pretend portfolios keep their history and use new settings from the next trading day. A new starting amount applies when you reset them.</p>`;
   },
 };
 
 const FIELDS = [
-  ["capital", "Starting amount (£)", "Used for the historical test and new paper portfolios", 1, "any"],
-  ["risk_per_trade", "Risk per trade (%)", "Portfolio share lost if the stop is hit", 100, "any"],
-  ["max_drawdown", "Drawdown limit (%)", "Stop buying after falling this far from the peak", 100, "any"],
-  ["max_positions", "Maximum positions", "Stocks held at once", 1, 1],
-  ["max_position_pct", "Largest position (%)", "Portfolio share in one stock", 100, "any"],
-  ["min_order", "Smallest order (£)", "Your broker's minimum", 1, "any"],
+  ["capital", "Starting amount (£)", "Used for the historical test and new pretend portfolios", 1, "any"],
+  ["max_drawdown", "Fall limit (%)", "Pretend portfolios stop buying after falling this far from their peak", 100, "any"],
+  ["trade_cost", "Spread and slippage (%)", "Estimated price disadvantage each way", 100, "any"],
+  ["fx_fee", "Currency fee (%)", "Charged each way on funds priced in dollars", 100, "any"],
   ["commission", "Commission per trade (£)", "Fixed broker fee. Even £1 is large on small trades", 1, "any"],
-  ["fx_fee", "Currency fee (%)", "Charged each way on US stocks", 100, "any"],
-  ["stamp_duty", "UK stamp duty (%)", "Charged when buying UK shares, not ETFs", 100, "any"],
-  ["slippage", "Spread and slippage (%)", "Estimated price disadvantage each way", 100, "any"],
-  ["min_edge", "Extra profit required (%)", "Forecast needed beyond costs", 100, "any"],
-  ["atr_stop", "Stop distance", "Multiple of the average daily price range", 1, "any"],
-  ["max_hold", "Longest hold (trading days)", "Sell after this many days", 1, 1],
 ];
 
 function remote(action, purpose) {
@@ -166,10 +172,10 @@ async function openStock(ticker) {
   let body;
   try {
     const s = await api(`/api/stock/${encodeURIComponent(ticker)}`);
-    const news = s.news.length ? `<ul>${s.news.map((n) => `<li><a href="${esc(n.link)}" target="_blank" rel="noopener noreferrer">${esc(n.title)}</a> <span class="muted">${esc(n.date.slice(0, 10))}</span></li>`).join("")}</ul>` : `<p class="muted">${esc(s.news_error || "No recent news found.")}</p>`;
+    const news = s.news.length ? `<ul>${s.news.map((n) => `<li><a href="${esc(n.link)}" target="_blank" rel="noopener noreferrer">${esc(n.title)}</a> <span class="muted">${n.tone > 0 ? "Good · " : n.tone < 0 ? "Bad · " : ""}${esc(n.date.slice(0, 10))}</span></li>`).join("")}</ul>` : `<p class="muted">${esc(s.news_error || "No recent news found.")}</p>`;
     body = `<div class="top"><h2>${esc(s.name)} (${esc(s.ticker)})</h2><button data-do="close">Close</button></div>
       ${chart(s.dates, { "Price": s.close, "200-day average": s.sma200 }, (v) => quote({ value: v, currency: s.currency }), `${s.name} price over the past year`)}
-      <h2>Recent news</h2><p class="muted">For context only. News does not affect the forecast.</p>${news}`;
+      <h2>Recent news</h2><p class="muted">Used by the “With news” portfolio only. Words are counted automatically, so sarcasm and context are missed.</p>${news}`;
   } catch (e) { body = `<div class="top"><p>${esc(e.message)}</p><button data-do="close">Close</button></div>`; }
   d.innerHTML = body;
 }
@@ -177,7 +183,7 @@ async function openStock(ticker) {
 const actions = {
   close: () => $("detail").close(),
   resume: async () => { state = await api("/api/paper/resume", "POST"); render(true); },
-  reset: async () => { if (confirm("Delete the paper portfolio's history and start again?")) { state = await api("/api/paper/reset", "POST"); render(true); } },
+  reset: async () => { if (confirm("Delete both pretend portfolios' history and start again?")) { state = await api("/api/paper/reset", "POST"); render(true); } },
 };
 document.addEventListener("click", (e) => {
   const b = e.target.closest("button");

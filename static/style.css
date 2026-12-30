@@ -60,3 +60,4 @@ summary { cursor: pointer; } summary h2 { display: inline-block; }
   td button.link { text-align: right; flex: 1; min-height: 32px; }
   dialog { width: 100vw; max-width: 100vw; max-height: 100dvh; padding: 14px; }
 }
+.order { font-size: 1.15rem; margin: .4rem 0; }
