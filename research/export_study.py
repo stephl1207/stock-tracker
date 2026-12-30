@@ -19,8 +19,9 @@ def summary(tgt, period):
 
 
 strategy, curve = summary(base, s.EXAM)
+steady, scurve = summary(s.targets(ind, mkt, s.CANDIDATES["top3 3m +trend"]), s.EXAM)  # chosen in steady_study.py
 market, mcurve = summary(hold, s.EXAM)
-quarterly = pd.DataFrame({"Strategy": curve, "US market": mcurve}).resample("QE").last()
+quarterly = pd.DataFrame({"Steady": scurve, "One sector": curve, "US market": mcurve}).resample("QE").last()
 news = {}
 for test, rules in {"A": n.mood_rules(base, ind.index), "B": n.headline_rules(base, ind)}.items():
     period = n.PERIODS[test]["design"]
@@ -30,11 +31,13 @@ for test, rules in {"A": n.mood_rules(base, ind.index), "B": n.headline_rules(ba
     if scores[best] > without:  # only a rule that won on the design years gets an exam
         exam = n.PERIODS[test]["exam"]
         news[test]["exam"] = {"period": exam, "without": summary(base, exam)[0]["final"], "best": summary(rules[best], exam)[0]["final"]}
-out = {"exam": s.EXAM, "design": s.DESIGN, "stats": {"Strategy": strategy, "US market": market},
+out = {"exam": s.EXAM, "design": s.DESIGN, "stats": {"Steady": steady, "One sector": strategy, "US market": market},
        "dates": [d.date().isoformat() for d in quarterly.index],
        "curves": {k: quarterly[k].round(2).tolist() for k in quarterly}, "news": news,
-       # From robustness.py: monthly data with approximate sector groups.
-       "recent": {"from": "2021-12", "to": "2026-09", "strategy": 204, "market": 172}, "luck": 0.318,
+       # From steady_study.py and robustness.py: monthly data with approximate sector groups.
+       "recent": {"from": "2021-12", "to": "2026-09", "steady": 138, "one_sector": 204, "market": 172},
+       # From steady_study.py: how much the lead over the market swings in a normal week.
+       "week": {"swing": 0.0187, "ahead": 0.49},
        # sector_study.py exam, with the durables group left in.
        "with_durables": 11075}
 (Path(__file__).parent.parent / "app" / "study.json").write_text(json.dumps(out))

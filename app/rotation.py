@@ -1,6 +1,12 @@
-"""Sector rotation: once a month, hold the sector fund with the best past 12 months.
+"""Monthly sector rules, run as pretend portfolios next to a plain index fund.
 
-The rule was chosen on 1927-1989 data and is deliberately not adjustable; see research/.
+steady:   a third each in the three sectors with the best past 3 months, or cash while the
+          US market is below its 200-day average. This is the main signal.
+momentum: everything in the sector with the best past 12 months.
+news:     like momentum, but picks the best headlines among the top three.
+index:    buys the S&P 500 fund and keeps it.
+
+The first two were chosen on 1927-1989 data and are deliberately not adjustable; see research/.
 Decisions use a day's close and fill at the fund's next open.
 """
 from dataclasses import dataclass
@@ -12,6 +18,10 @@ from pydantic import BaseModel, Field
 from .universe import FUNDS, INDEX, MIN_FUNDS
 
 LOOKBACK = 252
+SHORT_LOOKBACK = 63
+TREND_DAYS = 200
+STEADY_FUNDS = 3
+RULES = ("steady", "momentum", "news", "index")
 NEWS_SHORTLIST = 3
 NEWS_MAX_AGE_DAYS = 7
 
@@ -29,7 +39,9 @@ class Market:
     dates: pd.DatetimeIndex
     open: pd.DataFrame  # NaN on days without trading
     close: pd.DataFrame  # forward-filled
-    momentum: pd.DataFrame
+    momentum: pd.DataFrame  # past 12 months
+    short: pd.DataFrame  # past 3 months
+    trend: pd.Series  # index fund relative to its 200-day average; NaN if unknown
     foreign: set[str]  # funds priced in dollars, so buying costs a currency fee
 
 
@@ -48,7 +60,9 @@ def build_market(prices: dict[str, pd.DataFrame], fx: pd.Series) -> Market:
     gbp = {t: to_gbp(p, fx) for t, p in prices.items()}
     frame = lambda col: pd.DataFrame({t: p[col] for t, p in gbp.items()}).sort_index()
     close = frame("close").ffill()
+    index = close[INDEX.ticker] if INDEX.ticker in close else pd.Series(np.nan, close.index)
     return Market(close.index, frame("open"), close, close / close.shift(LOOKBACK) - 1,
+                  close / close.shift(SHORT_LOOKBACK) - 1, index / index.rolling(TREND_DAYS).mean() - 1,
                   {t for t, p in prices.items() if p["currency"].iloc[0] == "USD"})
 
 
@@ -71,9 +85,24 @@ def news_on(archive: dict, day: str) -> dict | None:
     return {t: v["score"] for t, v in archive[max(known)].items()}
 
 
-def new_account(capital: float) -> dict:
-    return {"capital": capital, "cash": capital, "position": None, "target": None, "month": None, "trades": [],
-            "equity": [], "peak": capital, "halted": False, "halted_on": None, "costs": 0.0, "last_date": None}
+def decide(rule: str, m: Market, i: int, archive: dict | None = None) -> dict[str, float] | None:
+    """Share of the portfolio for each fund, {} for cash, or None if there is too little data."""
+    if rule == "index":
+        return {INDEX.ticker: 1.0} if INDEX.ticker in m.close else None
+    if rule == "steady":
+        ranked = m.short.iloc[i].reindex(list(FUNDS)).dropna().sort_values(ascending=False)
+        if len(ranked) < MIN_FUNDS or not np.isfinite(m.trend.iloc[i]):
+            return None
+        return {t: 1 / STEADY_FUNDS for t in ranked.index[:STEADY_FUNDS]} if m.trend.iloc[i] > 0 else {}
+    day = m.dates[i].date().isoformat()
+    pick = choose(m.momentum.iloc[i], news_on(archive or {}, day) if rule == "news" else None)
+    return {pick: 1.0} if pick else None
+
+
+def new_account(capital: float, rule: str = "steady") -> dict:
+    return {"rule": rule, "capital": capital, "cash": capital, "positions": {}, "target": None, "month": None,
+            "pending": False, "trades": [], "equity": [], "peak": capital, "halted": False, "halted_on": None,
+            "costs": 0.0, "last_date": None}
 
 
 def _rate(m: Market, ticker: str, s: Settings) -> float:
@@ -81,31 +110,43 @@ def _rate(m: Market, ticker: str, s: Settings) -> float:
 
 
 def _fill(acct: dict, m: Market, i: int, s: Settings) -> None:
-    """Carry out waiting orders whose funds are trading today. A sale must happen before the purchase."""
+    """Move to the target shares at today's open, once every fund involved is trading."""
+    if not acct["pending"]:
+        return
+    held, target = acct["positions"], acct["target"]
+    funds = [*held, *(t for t in target if t not in held)]
+    price = {t: float(m.open[t].iloc[i]) if t in m.open else np.nan for t in funds}
+    if not all(p > 0 for p in price.values()):
+        return
     day = m.dates[i].date().isoformat()
-    pos = acct["position"]
-    if pos and acct["target"] != pos["ticker"]:
-        t = pos["ticker"]
-        price = m.open[t].iloc[i] if t in m.open else np.nan
-        if not price > 0:
-            return
-        gross = pos["units"] * price
-        cost = min(gross * _rate(m, t, s) + s.commission, gross)
-        acct["cash"] += gross - cost
-        acct["costs"] += cost
-        acct["trades"].append({"ticker": t, "bought": pos["since"], "sold": day, "spent": pos["spent"],
-                               "received": gross - cost, "return": (gross - cost) / pos["spent"] - 1})
-        acct["position"] = pos = None
-    t = acct["target"]
-    if not pos and t and not acct["halted"] and t in m.open and m.open[t].iloc[i] > 0:
-        spent = acct["cash"]
-        invested = (spent - s.commission) / (1 + _rate(m, t, s))
-        if invested <= 0:
-            return
-        price = m.open[t].iloc[i]
-        acct["costs"] += spent - invested
-        acct["cash"] = 0.0
-        acct["position"] = {"ticker": t, "units": invested / price, "since": day, "spent": spent, "last": price, "ref_date": day}
+    now = {t: held[t]["units"] * price[t] if t in held else 0.0 for t in funds}
+    total = acct["cash"] + sum(now.values())
+    cost = {}
+    for _ in range(50):  # costs depend on trade sizes, which depend on costs
+        pot = max(total - sum(cost.values()), 0)
+        want = {t: target.get(t, 0) * pot for t in funds}
+        if acct["halted"]:
+            want = {t: min(want[t], now[t]) for t in funds}
+        move = {t: want[t] - now[t] for t in funds}
+        cost = {t: abs(v) * _rate(m, t, s) + s.commission for t, v in move.items() if abs(v) > 1e-6 * total}
+    if sum(cost.values()) >= total:
+        return
+    for t, fee in cost.items():
+        if move[t] > 0:
+            p = held.setdefault(t, {"units": 0.0, "since": day, "spent": 0.0, "received": 0.0})
+            p["spent"] += move[t] + fee
+        else:
+            p = held[t]
+            p["received"] += -move[t] - fee
+        p.update(units=want[t] / price[t], last=price[t], ref_date=day)
+        acct["cash"] -= move[t] + fee
+        acct["costs"] += fee
+        if want[t] == 0:
+            acct["trades"].append({"ticker": t, "bought": p["since"], "sold": day, "spent": p["spent"],
+                                   "received": p["received"], "return": p["received"] / p["spent"] - 1})
+            del held[t]
+    acct["cash"] = max(acct["cash"], 0.0)
+    acct["pending"] = False
 
 
 def step(acct: dict, m: Market, i: int, s: Settings, archive: dict | None = None, trade: bool = True) -> None:
@@ -113,30 +154,33 @@ def step(acct: dict, m: Market, i: int, s: Settings, archive: dict | None = None
     day = m.dates[i].date().isoformat()
     if trade:
         _fill(acct, m, i, s)
-    pos = acct["position"]
-    if pos and pos["ticker"] in m.close and np.isfinite(m.close[pos["ticker"]].iloc[i]):
-        pos["last"], pos["ref_date"] = float(m.close[pos["ticker"]].iloc[i]), day
-    equity = acct["cash"] + (pos["units"] * pos["last"] if pos else 0)
+    held = acct["positions"]
+    for t, p in held.items():
+        if t in m.close and np.isfinite(m.close[t].iloc[i]):
+            p["last"], p["ref_date"] = float(m.close[t].iloc[i]), day
+    equity = acct["cash"] + sum(p["units"] * p["last"] for p in held.values())
     acct["equity"].append([day, equity])
     acct["peak"] = max(acct["peak"], equity)
-    if not acct["halted"] and equity <= acct["peak"] * (1 - s.max_drawdown):
+    buy_and_hold = acct["rule"] == "index"
+    if not buy_and_hold and not acct["halted"] and equity <= acct["peak"] * (1 - s.max_drawdown):
         acct["halted"], acct["halted_on"] = True, day
     acct["last_date"] = day
-    # The first close of each month decides. Wait if today's holding has no prices to compare.
-    if acct["month"] != day[:7] and (not pos or pos["ticker"] in m.close):
-        pick = choose(m.momentum.iloc[i], news_on(archive, day) if archive is not None else None)
-        if pick:
-            acct["target"], acct["month"] = pick, day[:7]
+    # The first close of each month decides. Wait if a fund held today has no prices to compare.
+    due = acct["target"] is None if buy_and_hold else acct["month"] != day[:7]
+    if due and all(t in m.close for t in held):
+        target = decide(acct["rule"], m, i, archive)
+        if target is not None:
+            acct.update(target=target, month=day[:7], pending=target != {} or bool(held))
 
 
 def rebase(acct: dict, m: Market) -> None:
-    """Splits, dividends or a switch to the backup fund rescale past prices; rescale the holding to match."""
-    pos = acct["position"]
-    if pos and pos["ticker"] in m.close and pd.Timestamp(pos["ref_date"]) in m.dates:
-        price = float(m.close.at[pd.Timestamp(pos["ref_date"]), pos["ticker"]])
-        if price > 0:
-            pos["units"] *= pos["last"] / price
-            pos["last"] = price
+    """Splits, dividends or a switch to the backup fund rescale past prices; rescale the holdings to match."""
+    for t, p in acct["positions"].items():
+        if t in m.close and pd.Timestamp(p["ref_date"]) in m.dates:
+            price = float(m.close.at[pd.Timestamp(p["ref_date"]), t])
+            if price > 0:
+                p["units"] *= p["last"] / price
+                p["last"] = price
 
 
 def stats(equity: pd.Series, capital: float) -> dict:
@@ -147,21 +191,19 @@ def stats(equity: pd.Series, capital: float) -> dict:
 
 
 def backtest(m: Market, s: Settings) -> dict | None:
-    """The rule on the real funds. The drawdown pause is off, because resuming is a personal decision."""
-    ready = np.flatnonzero(m.momentum.reindex(columns=list(FUNDS)).notna().sum(axis=1) >= MIN_FUNDS)
+    """The rules on the real funds. The drawdown pause is off, because resuming is a personal decision."""
+    ready = np.flatnonzero((m.momentum.reindex(columns=list(FUNDS)).notna().sum(axis=1) >= MIN_FUNDS) & m.trend.notna())
     if len(ready) < 60:
         return None
     start = ready[0]
-    acct = new_account(s.capital)
     free_running = s.model_copy(update={"max_drawdown": 1.0})
-    for i in range(start, len(m.dates)):
-        step(acct, m, i, free_running, trade=i > start)
-    dates = m.dates[start:]
-    equity = pd.Series([e for _, e in acct["equity"]], dates)
-    curves = {"Strategy": equity}
-    if INDEX.ticker in m.close and np.isfinite(m.close[INDEX.ticker].iloc[start]):
-        c = m.close[INDEX.ticker].iloc[start:]
-        curves["S&P 500 fund"] = (s.capital - s.commission) / (1 + _rate(m, INDEX.ticker, s)) * c / c.iloc[0]
+    curves, accounts = {}, {}
+    for rule, label in (("steady", "Steady"), ("momentum", "One sector"), ("index", "S&P 500 fund")):
+        acct = accounts[rule] = new_account(s.capital, rule)
+        for i in range(start, len(m.dates)):
+            step(acct, m, i, free_running, trade=i > start)
+        curves[label] = pd.Series([e for _, e in acct["equity"]], m.dates[start:])
+    acct, equity = accounts["steady"], curves["Steady"]
     fell = equity / equity.cummax() - 1 <= -s.max_drawdown
     weekly = pd.DataFrame(curves).iloc[::-5].iloc[::-1]
     return {"stats": {k: stats(v, s.capital) for k, v in curves.items()}, "trades": len(acct["trades"]),

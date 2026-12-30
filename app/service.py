@@ -33,7 +33,7 @@ class Service:
         self.news_errors: dict[str, str] = {}
         self.checks: dict[str, str] = {}
         self.settings = Settings(**(self._read("settings.json") or {}))
-        self.paper = self._read("portfolios.json")  # {"momentum": account, "news": account}
+        self.paper = self._read("trial.json")  # {rule: account}
         self.archive = self._read("news.json") or {}  # {day: {ticker: {"score", "count"}}}
 
     def _read(self, name):
@@ -98,7 +98,7 @@ class Service:
                 self.archive[cutoff.isoformat()] = {t: data.score_news(h, cutoff) for t, h in headlines.items()}
                 self._write("news.json", self.archive)
             self._compute()
-            wanted = {a["target"] for a in self.paper.values()}
+            wanted = sorted({t for a in self.paper.values() for t in a["target"] or {}})
         if not self.demo:
             self.status["message"] = "Cross-checking prices"
             checks = {t: data.cross_check(prices[t]) for t in wanted if t in prices}
@@ -108,16 +108,15 @@ class Service:
     def _compute(self):
         m, s = self.market, self.settings
         if self.paper is None:
-            self.paper = {name: rotation.new_account(s.capital) for name in ("momentum", "news")}
-        for name, acct in self.paper.items():
-            archive = self.archive if name == "news" else None
+            self.paper = {rule: rotation.new_account(s.capital, rule) for rule in rotation.RULES}
+        for acct in self.paper.values():
             if acct["last_date"] is None:
-                rotation.step(acct, m, len(m.dates) - 1, s, archive, trade=False)
+                rotation.step(acct, m, len(m.dates) - 1, s, self.archive, trade=False)
             else:
                 rotation.rebase(acct, m)
                 for i in np.flatnonzero(m.dates > acct["last_date"]):
-                    rotation.step(acct, m, i, s, archive)
-        self._write("portfolios.json", self.paper)
+                    rotation.step(acct, m, i, s, self.archive)
+        self._write("trial.json", self.paper)
         self.backtest = rotation.backtest(m, s)
 
     def update_settings(self, settings: Settings):
@@ -130,7 +129,7 @@ class Service:
     def reset_paper(self):
         with self.lock:
             self.paper, self.checks = None, {}
-            (self.dir / "portfolios.json").unlink(missing_ok=True)
+            (self.dir / "trial.json").unlink(missing_ok=True)
             if self.market is not None:
                 self._compute()
 
@@ -139,9 +138,9 @@ class Service:
         with self.lock:
             for acct in (self.paper or {}).values():
                 if acct["halted"]:
-                    acct.update(halted=False, halted_on=None, peak=acct["equity"][-1][1])
+                    acct.update(halted=False, halted_on=None, peak=acct["equity"][-1][1], pending=bool(acct["target"]))
             if self.paper:
-                self._write("portfolios.json", self.paper)
+                self._write("trial.json", self.paper)
 
     def _quote(self, ticker, gbp):
         """Convert a GBP price to the currency the stock is quoted in."""
@@ -152,26 +151,27 @@ class Service:
 
     def _orders(self, acct):
         """What this portfolio does at the next market open."""
-        pos, target = acct["position"], acct["target"]
-        held = pos and pos["ticker"]
-        return {"sell": held if held and held != target else None,
-                "buy": target if target != held and not acct["halted"] else None,
-                "hold": held if held == target else None}
+        held, target = acct["positions"], acct["target"] or {}
+        if not acct["pending"]:
+            return {"sell": [], "buy": [], "hold": list(held), "shares": target, "pending": False}
+        return {"sell": [t for t in held if t not in target], "buy": [t for t in target if t not in held and not acct["halted"]],
+                "hold": [t for t in held if t in target], "shares": target, "pending": True}
 
     def _signals(self):
-        m, orders = self.market, self._orders(self.paper["momentum"])
+        m, orders = self.market, self._orders(self.paper["steady"])
         known = self.archive.get(self.loaded[0].isoformat(), {})
-        action = {t: word.upper() for word, t in orders.items() if t}
+        action = {t: word.upper() for word in ("sell", "buy", "hold") for t in orders[word]}
         rows = []
         for t, fund in FUNDS.items():
             if t not in m.close:
                 continue
             i = m.dates.get_loc(m.open[t].last_valid_index())
-            past = m.momentum[t].iloc[i]
+            past, year = m.short[t].iloc[i], m.momentum[t].iloc[i]
             rows.append({"ticker": t, "name": fund.name, "price": self._quote(t, m.close[t].iloc[i]),
-                         "price_date": m.dates[i].date().isoformat(), "momentum": float(past) if np.isfinite(past) else None,
+                         "price_date": m.dates[i].date().isoformat(), "past3m": float(past) if np.isfinite(past) else None,
+                         "past12m": float(year) if np.isfinite(year) else None,
                          "news": known.get(t), "action": action.get(t, "AVOID"), "check": self.checks.get(t)})
-        return sorted(rows, key=lambda r: -(r["momentum"] if r["momentum"] is not None else -9))
+        return sorted(rows, key=lambda r: -(r["past3m"] if r["past3m"] is not None else -9))
 
     def snapshot(self) -> dict:
         self.refresh()
@@ -182,15 +182,16 @@ class Service:
             cutoff, prices, _, errors = self.loaded
             paper = {}
             for name, acct in self.paper.items():
-                pos = acct["position"]
                 paper[name] = {**{k: acct[k] for k in ("capital", "cash", "equity", "halted", "halted_on", "costs")},
                                "orders": self._orders(acct), "trades": acct["trades"][::-1],
-                               "position": pos and {**pos, "value": pos["units"] * pos["last"]}}
+                               "positions": {t: {**p, "value": p["units"] * p["last"]} for t, p in acct["positions"].items()}}
+            trend = self.market.trend.iloc[-1]
             out.update(ready=True, as_of=self.market.dates[-1].date().isoformat(), cutoff=cutoff.isoformat(),
                        generated=datetime.now(timezone.utc).isoformat(), errors=errors,
                        names={t: f.name for t, f in UNIVERSE.items()},
                        sources={t: p["source"].iloc[-1] for t, p in prices.items()},
-                       signals=self._signals(), backtest=self.backtest, study=STUDY, paper=paper)
+                       signals=self._signals(), backtest=self.backtest, study=STUDY, paper=paper,
+                       trend=float(trend) if np.isfinite(trend) else None)
             return json.loads(json.dumps(out, default=float))
 
     def stock(self, ticker: str) -> dict:

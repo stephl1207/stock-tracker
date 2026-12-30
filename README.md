@@ -1,8 +1,8 @@
 # Stock Signals
 
-A web app that picks one US sector fund a month from ten listed in London, shows how the rule did in the past, and follows it with pretend money. It never places real orders.
+A web app that ranks ten US sector funds listed in London, gives one monthly signal, and tests it live with pretend money against a plain index fund. It never places real orders.
 
-**This is an experiment, not financial advice.** In past tests the rule finished slightly ahead of the US market, by an amount that could be luck. It holds one sector at a time and fell 53% at its worst.
+**This is an experiment, not financial advice.** In past tests the main signal fell much less than the US market in crashes but earned less in long rises. It is not proven to make more than an index fund.
 
 ## Run
 
@@ -38,29 +38,42 @@ The published page is read-only. Change settings by editing `state/live/settings
 
 ## How it works
 
-- **Main signal:** at the first close of each month, choose the sector fund with the highest return over the past 12 months. Buy it at the next open and keep it until another fund leads at a later monthly check.
-- **With news:** a second pretend portfolio takes the three strongest sectors and picks the one with the best recent headlines, counted from a fixed list of good and bad words. Past tests did not show that news helps, so it does not affect the main signal.
-- **Fall limit:** pretend portfolios stop buying after falling 20% from their peak. They do not sell early, so losses can be larger.
+Four pretend portfolios run side by side:
+
+- **Steady (main signal):** at the first close of each month, hold a third each in the three sector funds with the highest return over the past 3 months. If the S&P 500 fund is below its 200-day average, hold cash instead.
+- **One sector:** everything in the fund with the highest return over the past 12 months.
+- **With news:** like One sector, but picks the best recent headlines among the three strongest, counted from a fixed list of good and bad words.
+- **S&P 500 fund:** bought once and kept. To be worth using, a rule has to beat this, or match it with smaller falls.
+
+Orders fill at the next open. Cash earns no interest here.
+
+- **Fall limit:** the first three stop buying after falling 20% from their peak. The limit does not make them sell early, so losses can be larger.
 - **Timing:** update after 16:30 New York time (usually 21:30 in the UK).
 
 ## Evidence
 
 The scripts in `research/` download real data and repeat the tests.
 
-| Test | Rule | US market |
-|---|---|---|
-| 1990 to Nov 2021, £100 becomes | £3,547 (11.8% a year) | £2,616 (10.8% a year) |
-| Worst fall in that time | -53% | -56% |
-| Dec 2021 to Sep 2026, £100 becomes (approximate sector data) | £204 | £172 |
+| Test | Steady | One sector | US market |
+|---|---|---|---|
+| 1990 to Nov 2021, £100 becomes | £2,775 (11.0% a year) | £3,547 (11.8%) | £2,616 (10.8%) |
+| Worst fall in that time | -19% | -53% | -56% |
+| Dec 2021 to Sep 2026, £100 becomes (approximate sector data) | £138 | £204 | £172 |
 
-- The rule was chosen from 19 candidates using 1927-1989 only, then run once on 1990-2021. The returns cover all listed US companies, including ones that later failed.
-- The lead is not statistically reliable: in about 32% of resampled histories there was none (t = 0.46).
-- The first exam run included a cars and durables group and gave £11,075. Much of that came from 2020-21, when the group was probably mostly Tesla. No London fund matches it, so it was removed after seeing the result. The rule itself was not changed.
+- **Steady** was chosen by a filter set in advance: three or more sectors, a move to cash in falling markets, then the best risk-adjusted return in 1927-1989. It was then run once on 1990-2021. The wish for lower risk came after seeing the results of One sector.
+- Steady trailed the market in the 1990s and 2010s and led in the 2000s.
+- **One sector** was the earlier main signal, chosen from 19 candidates using 1927-1989 only. Its lead is not statistically reliable: in about 32% of resampled histories there was none.
+- Its first exam run included a cars and durables group and gave £11,075. Much of that came from 2020-21, when the group was probably mostly Tesla. No London fund matches it, so it was removed after seeing the result.
+- Returns cover all listed US companies, including ones that later failed.
 - Momentum was already well known when this was written, so the later years are not a perfectly blind test.
 - 18 news rules were tried on real past news (newspaper mood 1981-2004, company headlines 2010-2015). No newspaper mood rule beat the rule without news. The best headline rule did (£226 against £190), but then lost on unseen years, January 2016 to May 2020 (£137 against £150), so news was not adopted. The live news portfolio uses a similar but not identical rule.
 - Results include trading costs and fund fees, but not tax or changes in the pound.
 
 Do not adjust the rule until past results look better. That fits it to history and usually makes future results worse.
+
+## What a short trial can show
+
+One week shows whether prices arrive, trades happen and costs are counted. It cannot show whether a rule makes money: in a normal week Steady ends about 1.9% above or below the market by chance.
 
 ## Costs
 
@@ -72,7 +85,7 @@ The defaults assume no commission, 0.1% lost to spread and slippage each way, an
 |---|---|---|
 | Fund prices | Yahoo Finance | Yahoo prices of a similar fund; Stooq double-checks funds being bought |
 | GBP/USD | Yahoo Finance | Frankfurter (ECB rates) |
-| Headlines | Google News | none; the news portfolio then follows the main signal |
+| Headlines | Google News | none; the news portfolio then follows One sector |
 
 These free services can be wrong or stop working.
 
@@ -80,5 +93,5 @@ Edit `app/universe.py` to change the funds. Settings, cached prices, news scores
 
 ## Tests
 
-    .venv/bin/pip install -r requirements-dev.txt
+    .venv/bin/pip install -r requirements.txt -r requirements-dev.txt
     .venv/bin/python -m pytest
